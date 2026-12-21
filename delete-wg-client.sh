@@ -61,10 +61,30 @@ if wg show $WG_IF peers | grep -q "$CLIENT_PUB_KEY"; then
 fi
 
 # --- 3. Aus der permanenten wg0.conf löschen ---
-# Wir löschen den [Peer] Block, der die IP des Clients enthält
-# Löscht den Block ab [Peer] bis zur übernächsten Zeile (PublicKey & AllowedIPs)
-sed -i "/\[Peer\]/,/AllowedIPs = $CLIENT_IP\/32/d" "$WG_CONF"
-echo "-> Eintrag aus $WG_CONF entfernt."
+# Es wird nur der [Peer]-Block mit dem PublicKey dieses Clients entfernt.
+# Kommentare/Leerzeilen direkt über einem [Peer] gehören zu diesem Block.
+TEMP_CONF=$(mktemp)
+trap 'rm -f "$TEMP_CONF"' EXIT
+awk -v key="$CLIENT_PUB_KEY" '
+    function flush() { if (!drop) printf "%s", block; block = ""; drop = 0 }
+    /^[[:space:]]*(#|$)/ { pending = pending $0 "\n"; next }
+    /^[[:space:]]*\[/    { flush() }
+    {
+        block = block pending $0 "\n"; pending = ""
+        line = $0; gsub(/[[:space:]]/, "", line)
+        if (line == "PublicKey=" key) drop = 1
+    }
+    END { flush(); printf "%s", pending }
+' "$WG_CONF" > "$TEMP_CONF"
+
+if cmp -s "$WG_CONF" "$TEMP_CONF"; then
+    echo "-> Hinweis: Kein passender [Peer] in $WG_CONF gefunden, Datei unverändert."
+else
+    # Vorherigen Stand sichern; cat statt mv erhält Rechte und Eigentümer
+    cp -p "$WG_CONF" "$WG_CONF.bak"
+    cat "$TEMP_CONF" > "$WG_CONF"
+    echo "-> Eintrag aus $WG_CONF entfernt (Sicherung: $WG_CONF.bak)."
+fi
 
 # --- 4. Aus /etc/hosts entfernen (für DNS) ---
 if grep -q "$DELETE_NAME.vpn.m34.lan" "$HOSTS_FILE"; then
